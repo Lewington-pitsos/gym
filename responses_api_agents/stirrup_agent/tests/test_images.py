@@ -89,6 +89,7 @@ def _payload(model_url: str, workdir: Path, content, *, view_image: bool = True)
         "workdir": str(workdir),
         "max_turns": 10,
         "min_compaction_summary_words": 1,
+        "context_summarization_cutoff": 0.7,
         "client": {"model": "policy", "base_url": model_url, "max_tokens": 32768, "temperature": 0.0},
     }
 

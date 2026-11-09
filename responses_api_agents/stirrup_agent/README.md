@@ -104,6 +104,8 @@ These are constructor arguments of `DynamicMaxTokensChatCompletionsClient`
 | `truncation_recovery` (client) | `False` | When `True`, a turn that uses its whole completion budget without a schema-valid tool call is followed by one turn that requests thinking off and appends a one-time instruction to act now. The instruction is sent to the model but not recorded in the trajectory. |
 | `context_overflow_recovery` (client) | `False` | When `True`, a request the model server rejects with HTTP 400 or 413 and the error code `context_length_exceeded` does not end the episode while a completed turn can still be dropped: Stirrup drops the latest one and sends the request again. See [Context overflow recovery](#context-overflow-recovery) for the model server settings it needs and what bounds repeated recovery. |
 | `min_compaction_summary_words` (agent) | `1` | Minimum word count for a context-compaction summary, counted after a leading `<think>` block is stripped. The agent makes up to 3 summary attempts (the last one without tools) and never replaces the history with an unusable summary: when every attempt is unusable, the episode ends as a failed response on the turns so far, classified `agent_invalid_output`, so it is graded as the model's result and not retried. |
+| `context_summarization_cutoff` (agent) | `0.7` | Fraction of the context window at which Stirrup replaces the history with a summary. `None` never summarizes: an episode that reaches the context limit ends there. |
+| `strip_unparsed_tool_blocks` (client) | `True` | When `True`, a tool-call block the provider's parser left in an assistant turn's text is removed from the history sent back to the model. |
 
 Thinking control (`enable_thinking`, and the thinking-off turn of
 `truncation_recovery`) is sent as `extra_body.chat_template_kwargs`. It only
@@ -139,6 +141,14 @@ commands changed in the sandbox stays changed. Stirrup counts turns by the assis
 so a dropped turn is refunded against `agent_max_turns` and an episode can make more model calls than that limit. A
 turn that is redone can overflow again, so recovery can repeat without progress. Only the wall-clock limit
 `sandbox_runner_timeout_seconds` bounds that, and an episode stopped there answers `metadata.stop_reason: wall_time`.
+
+### Training on recorded tokens
+
+Training on recorded tokens (NeMo RL's token capture) needs each model call to continue the previous one as the
+model wrote it. A summary, a dropped turn or a stripped block each change the history the model saw, so the next
+call matches no recorded call and capture rejects the rollout. A training config therefore sets
+`context_summarization_cutoff: null` and `strip_unparsed_tool_blocks: false`, and leaves `context_overflow_recovery`
+off, its default.
 
 ## Licensing
 
