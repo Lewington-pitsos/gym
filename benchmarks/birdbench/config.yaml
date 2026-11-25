@@ -30,6 +30,7 @@ birdbench_bird_sql_simple_agent:
       datasets:
         - name: birdbench
           type: benchmark
+          taskset: birdbench
           jsonl_fpath: benchmarks/birdbench/data/birdbench_sqlite_dev.jsonl
           prompt_config: benchmarks/birdbench/prompts/default_sqlite.yaml
           prepare_script: benchmarks/birdbench/prepare.py
