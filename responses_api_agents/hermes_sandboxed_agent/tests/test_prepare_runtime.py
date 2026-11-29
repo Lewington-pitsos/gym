@@ -74,7 +74,11 @@ install_python_packages() {
         'cat "$project/uv.lock" > "$2"\n'
     )
     uv.chmod(0o755)
-    env = os.environ | {"DEPS_DIR": str(runtime), "HERMES_REPO_URL": str(source), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env = os.environ | {
+        "DEPS_DIR": str(runtime),
+        "HERMES_REPO_URL": str(source),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
     for requested, expected, builds in (
         (commits[0], commits[0], 1),
         ("experiment", commits[1], 2),
