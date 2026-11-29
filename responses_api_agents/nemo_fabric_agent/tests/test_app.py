@@ -67,7 +67,14 @@ def test_hermes_adapter_project_uses_selected_fabric_release(tmp_path, monkeypat
     assert create.args[0] == ["uv", "venv", "--allow-existing", str(venv)]
     selection = [f"nemo-fabric-adapters-hermes=={version}"] if version else ["--extra", "default"]
     assert install.args[0] == [
-        "uv", "pip", "install", "--python", agent._adapter_python, "-r", "pyproject.toml", *selection
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        agent._adapter_python,
+        "-r",
+        "pyproject.toml",
+        *selection,
     ]
 
 

@@ -10,8 +10,8 @@ import pytest
 import requests
 from omegaconf import OmegaConf
 
-from nemo_gym.config.global_config import GlobalConfigDictParser, GlobalConfigDictParserConfig
 from nemo_gym.config import harness_version as runtime_versions
+from nemo_gym.config.global_config import GlobalConfigDictParser, GlobalConfigDictParserConfig
 from nemo_gym.config.harness_version import activate_wrapped_version, agent_bundle_pin, wrapped_version_field
 from nemo_gym.server_runtime.supervisor import harness_version as versions
 
@@ -317,7 +317,9 @@ def test_fabric_alias_checks_the_distribution_in_the_wrapper_interpreter(monkeyp
     assert config.agent_kwargs.nemo_fabric_version == "0.7.0"
     lookup.assert_called_once_with("https://pypi.org/pypi/nemo-fabric/json", "info.version")
     with pytest.raises(ValueError, match="Expected nemo-fabric 0.7.0"):
-        activate_wrapped_version("responses_api_agents.nemo_fabric_agent.app", config.agent_kwargs, config.agent_kwargs)
+        activate_wrapped_version(
+            "responses_api_agents.nemo_fabric_agent.app", config.agent_kwargs, config.agent_kwargs
+        )
     dist.version = "0.7.0"
     activate_wrapped_version("responses_api_agents.nemo_fabric_agent.app", config.agent_kwargs, config.agent_kwargs)
 
