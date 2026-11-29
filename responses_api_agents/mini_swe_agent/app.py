@@ -37,8 +37,6 @@ from uuid import uuid4
 import ray
 import yaml
 from fastapi import HTTPException, Request
-from minisweagent.config import builtin_config_dir, get_config_path
-from minisweagent.run.extra.swegym_runner import _main as run_swegym
 from pydantic import ConfigDict, Field, JsonValue
 
 from nemo_gym.agents import (
@@ -783,6 +781,19 @@ class MiniSWEAgent(SimpleResponsesAPIAgent):
         if self.config.env is None:
             raise HTTPException(422, "mini-SWE /run requires env (docker or singularity); agent sessions do not")
         self._validate_output_budget(body.responses_create_params)
+        # The SWE-Gym runner is supplied by the fork used by /run. Agent sessions use the selected
+        # mini-SWE distribution in the task sandbox and do not import this runner.
+        try:
+            from minisweagent.run.extra.swegym_runner import _main as run_swegym
+        except ModuleNotFoundError as error:
+            if error.name != "minisweagent.run.extra.swegym_runner":
+                raise
+            raise HTTPException(
+                422, "mini-SWE /run requires the SWE-Gym fork; use agent sessions with PyPI releases"
+            ) from error
+
+        from minisweagent.config import builtin_config_dir, get_config_path
+
         async with self.sem:
             model_server_name = self.config.model_server.name
             global_config_dict = self.server_client.global_config_dict
