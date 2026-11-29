@@ -23,10 +23,10 @@ from pathlib import Path
 from time import time
 from typing import Any, Dict, List, Literal, Optional
 
-from responses_api_agents.tau2.source import ensure_tau2_data_dir
+from responses_api_agents.tau2.source import ensure_tau2_data_dir, tau2_data_dir
 
 
-DATA_DIR = Path(__file__).parent / "tau2_data"
+DATA_DIR = tau2_data_dir(Path(__file__).parent)
 environ["TAU2_DATA_DIR"] = str(DATA_DIR)
 
 from fastapi import Body
