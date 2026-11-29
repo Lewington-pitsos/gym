@@ -228,12 +228,12 @@ def python_harness_setup(agent: str, config: DictConfig, global_config: DictConf
 
 def harness_environment(agent: str, config: DictConfig, *, hermes_source: str | None) -> dict[str, str]:
     """Set worker-local installer inputs for adapters whose runtime also has an environment interface."""
+    if hermes_source:
+        return {"HERMES_SPEC": hermes_source}
     field = _version_field(agent)
     version = config.get(field) if field else None
     if not version:
         return {}
-    if hermes_source:
-        return {"HERMES_SPEC": hermes_source}
     if agent in _HOST_NPM_CLI and _VERSION.fullmatch(version):
         return {"NEMO_GYM_SELECTED_NPM_CLI": _HOST_NPM_CLI[agent]}
     if agent == "mini_swe_agent":
