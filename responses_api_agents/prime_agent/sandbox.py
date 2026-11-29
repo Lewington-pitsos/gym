@@ -17,6 +17,7 @@ from shlex import quote
 from nemo_gym.agents import (
     HARNESS_RUNNER_FILE,
     HARNESS_RUNNER_SCRIPT,
+    AgentSeedRejectedError,
     AgentSessionState,
     SandboxCommand,
     SandboxSession,
@@ -187,6 +188,16 @@ class PrimeSession(AgentSessionState):
             await sandbox.upload(asset, f"{directory}/{native}")
             package_args = ["native", "-", f"{directory}/{native}", digest]
         else:
+            packages = PRIME_RELEASE_PACKAGES
+            if self.version != PRIME_AGENT_VERSION:
+                packages = {}
+                for package in PRIME_RELEASE_PACKAGES:
+                    archive = f"{package}-{self.version}.tgz"
+                    if archive not in digests:
+                        raise AgentSeedRejectedError(
+                            f"No published checksum for {native} or the npm package {archive} at {self.version}"
+                        )
+                    packages[package] = digests[archive]
             name = f"node-v{NODE_VERSION}-linux-{NODE_ARCH[arch_name]}.tar.gz"
             node = await cached_download(
                 f"https://nodejs.org/dist/v{NODE_VERSION}/{name}", sha256=NODE_SHA256[arch_name], timeout=timeout
@@ -194,9 +205,6 @@ class PrimeSession(AgentSessionState):
             await sandbox.upload(node, f"{directory}/{name}")
             # Each release archive's sandbox path, which the rewritten manifests name as a `file:` dependency.
             dependency_url = PRIME_DEPENDENCY_URL.rsplit("/", 1)[0] + f"/v{self.version}"
-            packages = PRIME_RELEASE_PACKAGES
-            if self.version != PRIME_AGENT_VERSION:
-                packages = {name: digests[f"{name}-{self.version}.tgz"] for name in PRIME_RELEASE_PACKAGES}
             uploads = {release: f"{directory}/{release}.tgz" for release in packages}
             replacements = {
                 f"{dependency_url}/{release}-{self.version}.tgz": f"file:{path}" for release, path in uploads.items()
