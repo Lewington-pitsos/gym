@@ -1,0 +1,42 @@
+# OfficeEnv's sandboxed episodes (configs/officeenv_sandbox_episodes.yaml) for Stirrup, on rows whose apps are
+# commands (`cli`: sandbox/prepare_rows.py --exposure cli). Stirrup borrows each episode's sandbox and runs its agent
+# loop there; the model reaches the apps through their commands and moves files with the file API, all with Stirrup's
+# shell tool (`code_exec`). Stirrup takes no MCP tools, so the episode grants none. Compose and run as
+# configs/officeenv_sandbox.yaml shows, with this config and `--agent officeenv_sandbox_stirrup_agent`; the Environment
+# Server ends Stirrup's run once the task has ended, as Pi's. Gym's agent server builds Stirrup's Python runtime on its
+# own host and uploads it into each sandbox at session start, so the sandboxes need no internet for it.
+config_paths:
+  - resources_servers/officeenv_sandbox/configs/officeenv_sandbox_episodes.yaml
+  - responses_api_agents/stirrup_agent/configs/stirrup_agent.yaml
+  - environment_servers/single_agent_turn_legacy/configs/single_agent_turn_legacy.yaml
+
+# The episodes' server under Stirrup's own name, as configs/officeenv_sandbox.yaml explains for Pi.
+officeenv_sandbox_stirrup_resources_server:
+  _inherit_from: officeenv_sandbox_resources_server
+
+# Gym's Stirrup (responses_api_agents/stirrup_agent), under this config's own name.
+officeenv_sandbox_stirrup_agent:
+  _inherit_from: stirrup_agent
+  responses_api_agents:
+    stirrup_agent:
+      # Only on 127.0.0.1, also under an explicit default_host (NeMo RL sets one): no sandbox calls this server.
+      host: 127.0.0.1
+      # An episode's time limit, as the other harness configs' `timeout`.
+      sandbox_runner_timeout_seconds: 1800
+
+officeenv_sandbox_stirrup_environment_server:
+  _inherit_from: single_agent_turn_legacy
+  environment_servers:
+    single_agent_turn_legacy:
+      # Only on 127.0.0.1, also under an explicit default_host (NeMo RL sets one): no sandbox calls this server.
+      host: 127.0.0.1
+      resources_server:
+        name: officeenv_sandbox_stirrup_resources_server
+      agent_server:
+        name: officeenv_sandbox_stirrup_agent
+      resources_tool_transports: []
+      # Stop Stirrup's run once its task has ended, as configs/officeenv_sandbox.yaml explains for Pi.
+      end_on_task_state: true
+      # No more episodes than Stirrup runs at once (`concurrency`), as configs/officeenv_sandbox.yaml explains for Pi.
+      max_concurrent_episodes: ${officeenv_sandbox_stirrup_agent.responses_api_agents.stirrup_agent.concurrency}
+      queue_timeout_seconds: 86400
