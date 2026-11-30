@@ -181,13 +181,7 @@ class PrimeSession(AgentSessionState):
         self.native_release = native in digests
         checksum_pairs = []
         integrities = {} if self.version == PRIME_AGENT_VERSION else None
-        packages = digests
-        if self.native_release:
-            digest = digests[native]
-            asset = await cached_download(f"{release_url}/{native}", sha256=digest, timeout=timeout)
-            await sandbox.upload(asset, f"{directory}/{native}")
-            package_args = ["native", "-", f"{directory}/{native}", digest]
-        else:
+        if not self.native_release:
             packages = PRIME_RELEASE_PACKAGES
             if self.version != PRIME_AGENT_VERSION:
                 packages = {}
@@ -202,6 +196,17 @@ class PrimeSession(AgentSessionState):
             node = await cached_download(
                 f"https://nodejs.org/dist/v{NODE_VERSION}/{name}", sha256=NODE_SHA256[arch_name], timeout=timeout
             )
+        # The installer requires glibc, so the kernel uses the glibc Python build.
+        uv, python = await bootstrap_assets(arch_name, "gnu")
+        if hashlib.sha256(uv.read_bytes()).hexdigest() != UV_SHA256[arch_name]:
+            raise RuntimeError(f"Prime bootstrap uv {UV_VERSION} checksum mismatch for {arch_name}")
+        if self.native_release:
+            digest = digests[native]
+            packages = {native: digest}
+            asset = await cached_download(f"{release_url}/{native}", sha256=digest, timeout=timeout)
+            await sandbox.upload(asset, f"{directory}/{native}")
+            package_args = ["native", "-", f"{directory}/{native}", digest]
+        else:
             await sandbox.upload(node, f"{directory}/{name}")
             # Each release archive's sandbox path, which the rewritten manifests name as a `file:` dependency.
             dependency_url = PRIME_DEPENDENCY_URL.rsplit("/", 1)[0] + f"/v{self.version}"
@@ -233,14 +238,10 @@ class PrimeSession(AgentSessionState):
                 uploads["prime-agent"],
                 checksums["prime-agent"],
             ]
-        # The installer requires glibc, so the kernel uses the glibc Python build.
-        uv, python = await bootstrap_assets(arch_name, "gnu")
-        if hashlib.sha256(uv.read_bytes()).hexdigest() != UV_SHA256[arch_name]:
-            raise RuntimeError(f"Prime bootstrap uv {UV_VERSION} checksum mismatch for {arch_name}")
         runtime_identity = json.dumps(
             {
                 "prime_version": self.version,
-                "release_sha256": {native: digests[native]} if self.native_release else packages,
+                "release_sha256": packages,
                 "architecture": arch_name,
                 "node_version": NODE_VERSION,
                 "node_sha256": NODE_SHA256[arch_name],
