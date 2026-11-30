@@ -261,6 +261,21 @@ class Observer:
         # was running: a stop during that turn's other calls loses it from the reported history.
         self.finish_names: set[str] = set()
         self.finish_accepted = False
+        # The model's latest message of a turn (never a compaction summary): once the running turn's model call has
+        # answered, a rollout stop during its tool calls reports it (_completed_turns).
+        self.turn_message: Any = None
+        self._summarizing = False
+
+    def watch_turns(self, client: DynamicMaxTokensChatCompletionsClient) -> None:
+        generate = client.generate
+
+        async def observed_generate(*args: Any, **kwargs: Any) -> Any:
+            message = await generate(*args, **kwargs)
+            if not self._summarizing:
+                self.turn_message = message
+            return message
+
+        client.generate = observed_generate
 
     def watch_model_calls(self, client: DynamicMaxTokensChatCompletionsClient) -> None:
         # ``_client`` is the ``openai.AsyncOpenAI`` client Stirrup's ChatCompletionsClient sends every call with.
@@ -294,11 +309,13 @@ class Observer:
             summary = None
             first = len(self.response_ids)
             outcome = "failed"
+            self._summarizing = True
             try:
                 result = await summarize(*args, **kwargs)
                 outcome = "completed"
                 return result
             finally:
+                self._summarizing = False
                 self.compactions.append(
                     {
                         "invocation_id": INVOCATION_ID,
@@ -408,6 +425,7 @@ async def run(payload: dict[str, Any], scratch: Path, observer: Observer) -> dic
         client = DynamicMaxTokensChatCompletionsClient(api_key="gym", **payload["client"])
         shell = LocalShell(payload["workdir"], scratch)
         observer.watch_model_calls(client)
+        observer.watch_turns(client)
         observer.watch_tool_calls(NeMoAgent)
         observer.shell = shell
         agent = NeMoAgent(
@@ -434,9 +452,12 @@ async def run(payload: dict[str, Any], scratch: Path, observer: Observer) -> dic
             try:
                 finish_params, history, _ = await session.run(messages)
             except asyncio.CancelledError:
-                # SIGTERM from the supervisor, at the deadline or on a close: report the turns completed so far.
+                # SIGTERM from the supervisor, at the deadline, on a close or at a rollout stop: report the turns
+                # completed so far. A rollout stop also reports the running turn's model message, whose calls had not
+                # answered: the one that ended the task, when the environment server stopped the run at its end.
                 asyncio.current_task().uncancel()
-                finish_params, history = None, _completed_turns(session, messages)
+                running = observer.turn_message if _rollout_stopped(payload) else None
+                finish_params, history = None, _completed_turns(session, messages, running)
                 stop_reason = _stop_reason(payload)
             except APIStatusError as error:
                 if not _rejected_by_model(error):
@@ -482,10 +503,17 @@ async def run(payload: dict[str, Any], scratch: Path, observer: Observer) -> dic
         }
 
 
-def _completed_turns(session: Any, messages: list[Any]) -> list[list[Any]]:
-    """The message history as of the start of the turn that was running, from Stirrup's per-turn snapshot."""
+def _completed_turns(session: Any, messages: list[Any], running: Any = None) -> list[list[Any]]:
+    """The message history as of the start of the turn that was running, from Stirrup's per-turn snapshot.
+
+    ``running``, the model's message of that turn once its model call answered, ends the history when the snapshot
+    does not hold it yet: its tool calls then have no results.
+    """
     state = session._current_run_state
-    return [list(messages)] if state is None else [*state.full_msg_history, state.msgs]
+    turns = [list(messages)] if state is None else [*state.full_msg_history, list(state.msgs)]
+    if running is not None and not any(message is running for turn in turns for message in turn):
+        turns[-1].append(running)
+    return turns
 
 
 def _rejected_by_model(error: APIStatusError) -> bool:
@@ -504,6 +532,13 @@ def _stop_reason(payload: dict[str, Any]) -> str:
     """``cancelled`` when the agent server asked to stop (it publishes a marker first), else the deadline."""
     marker = payload.get("stop_request_path")
     return "cancelled" if marker and Path(marker).exists() else "wall_time"
+
+
+def _rollout_stopped(payload: dict[str, Any]) -> bool:
+    """Whether a rollout stop (POST /rollouts/{rollout_id}/stop) ended the run: the agent server writes its marker,
+    which ends the run as the deadline does, before the supervisor signals the runner."""
+    marker = payload.get("expire_request_path")
+    return bool(marker) and Path(marker).exists()
 
 
 async def _run_until_terminated(payload: dict[str, Any], scratch: Path, observer: Observer) -> dict[str, Any]:

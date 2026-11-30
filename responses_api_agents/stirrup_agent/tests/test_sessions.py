@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -232,6 +233,135 @@ def test_an_agent_that_runs_out_of_wall_time_answers_with_its_partial_run_as_inc
     assert (root / "report.txt").read_text() == "draft\n"
     invocation = next(r for r in closed.json()["agent_observations"]["records"] if "model_calls" in r)
     assert invocation["status"] == "incomplete"
+
+
+async def _stopped_episode(
+    agent, root, model, resources, *, stop_body: dict, before_launch: bool, started: Path | None = None
+) -> tuple:
+    """Seed, activate and close an episode over one event loop, stopping its rollout (POST /rollouts/{id}/stop) while
+    the runner waits on the model, once a command has created ``started``, or before the activation when
+    ``before_launch``."""
+    tool_access = _TOOL_ACCESS.model_copy(update={"base_url": resources.base_url})
+    seed = AgentSeedSessionRequest(
+        agent_session_id="agent-session",
+        episode_id=_EPISODE,
+        task_id=TaskId(taskset="gdpval", task_id="t"),
+        sandbox_access=_sandbox_access(str(root)),
+        tool_accesses=[tool_access],
+    )
+    close = AgentCloseSessionRequest(agent_session_id="agent-session", episode_id=_EPISODE)
+    body = {"input": [{"role": "user", "content": "Write the report."}], "model": "policy", "tools": _TOOLS}
+    transport = httpx.ASGITransport(app=agent.setup_webserver())
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent", timeout=120) as http:
+        assert (await http.post("/v1/agent_sessions", json=seed.model_dump(mode="json"))).status_code == 200
+        stop_route = f"/rollouts/{_EPISODE.capture_key}/stop"
+        if before_launch:
+            stop = await http.post(stop_route, json=stop_body)
+        activation = asyncio.create_task(http.post(f"/ng-rollout/{_EPISODE.capture_key}/v1/responses", json=body))
+        if started is not None:
+            for _ in range(1200):
+                if started.exists():
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the command never started")
+            stop = await http.post(stop_route, json=stop_body)
+        elif not before_launch:
+            assert await asyncio.to_thread(model.blocked.wait, 60), "the runner never made its second model call"
+            stop = await http.post(stop_route, json=stop_body)
+        response = await asyncio.wait_for(activation, 60)
+        closed = await http.post("/v1/agent_sessions/close", json=close.model_dump(mode="json"))
+    return stop, response, closed
+
+
+@pytest.mark.parametrize(
+    "stop_body,status,marker",
+    [
+        ({"reason": "task_ended", "completed": True}, "completed", {"reason": "task_ended", "completed": True}),
+        ({"reason": "budget"}, "incomplete", {"reason": "budget"}),
+    ],
+)
+async def test_a_rollout_stop_ends_the_run_with_the_turns_completed_before_it(
+    agent, root, monkeypatch, stop_body, status, marker
+):
+    resources = _Resources(_resources_app([]))
+    model = _ModelServer([_call("code_exec", json.dumps({"cmd": "echo draft > report.txt"})), None])
+    monkeypatch.setattr(StirrupAgentWrapper, "resolve_model_base_url", lambda *_: model.base_url)
+    try:
+        stop, response, closed = await _stopped_episode(
+            agent, root, model, resources, stop_body=stop_body, before_launch=False
+        )
+    finally:
+        model.close()
+        resources.close()
+
+    assert (stop.status_code, stop.json()["stopped"]) == (200, True)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == status
+    assert json.loads(body["metadata"]["ng_rollout_stop"]) == marker
+    # The stop, not the runner's deadline, ended the run.
+    assert "stop_reason" not in body["metadata"]
+    assert [item["type"] for item in body["output"]].count("function_call") == 1
+    assert (root / "report.txt").read_text() == "draft\n"
+    assert len(model.requests) == 2
+    invocation = next(r for r in closed.json()["agent_observations"]["records"] if "model_calls" in r)
+    assert invocation["status"] == status
+    assert [ref["response_id"] for ref in invocation["model_calls"]] == ["chatcmpl-1"]
+
+
+async def test_a_rollout_stop_while_a_command_runs_reports_that_command_without_its_result(agent, root, monkeypatch):
+    # As at a task's end: the call that ended the task waits for its answer when the environment server stops the run.
+    resources = _Resources(_resources_app([]))
+    model = _ModelServer([_call("code_exec", json.dumps({"cmd": "touch started && sleep 600"}))])
+    monkeypatch.setattr(StirrupAgentWrapper, "resolve_model_base_url", lambda *_: model.base_url)
+    try:
+        stop, response, closed = await _stopped_episode(
+            agent,
+            root,
+            model,
+            resources,
+            stop_body={"reason": "task_ended", "completed": True},
+            before_launch=False,
+            started=root / "started",
+        )
+    finally:
+        model.close()
+        resources.close()
+
+    assert (stop.status_code, stop.json()["stopped"]) == (200, True)
+    body = response.json()
+    assert body["status"] == "completed" and "stop_reason" not in body["metadata"]
+    assert [item["type"] for item in body["output"] if item["type"] != "message"] == ["function_call"]
+    assert json.loads(body["output"][-1]["arguments"]) == {"cmd": "touch started && sleep 600"}
+    invocation = next(r for r in closed.json()["agent_observations"]["records"] if "model_calls" in r)
+    assert invocation["status"] == "completed"
+
+
+async def test_a_rollout_stop_before_the_runner_starts_answers_without_turns(agent, root, monkeypatch):
+    resources = _Resources(_resources_app([]))
+    model = _ModelServer([_call("code_exec", json.dumps({"cmd": "echo draft > report.txt"}))])
+    monkeypatch.setattr(StirrupAgentWrapper, "resolve_model_base_url", lambda *_: model.base_url)
+    try:
+        stop, response, closed = await _stopped_episode(
+            agent, root, model, resources, stop_body={"reason": "task_ended", "completed": True}, before_launch=True
+        )
+    finally:
+        model.close()
+        resources.close()
+
+    assert (stop.status_code, stop.json()["stopped"]) == (200, True)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["status"], body["output"]) == ("completed", [])
+    assert json.loads(body["metadata"]["ng_rollout_stop"]) == {"reason": "task_ended", "completed": True}
+    assert model.requests == []
+    assert not (root / "report.txt").exists()
+    bundle = closed.json()["agent_observations"]
+    (invocation,) = bundle["records"]
+    assert (invocation["status"], invocation["model_calls"]) == ("completed", [])
+    # The session's cookies come back unchanged.
+    assert closed.json()["resources_cookies"] == {"session": "seeded"}
 
 
 def test_a_failed_episode_still_closes_with_its_evidence(agent, client, root, monkeypatch):

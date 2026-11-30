@@ -123,7 +123,14 @@ async def _run_episode(config, body, report=None, *, execute_error=None, artifac
     wrapper = StirrupAgentWrapper(config=config, server_client=MagicMock(spec=ServerClient))
     state = SimpleNamespace(
         request=SimpleNamespace(episode_id=EpisodeId(rollout_id="rollout", attempt=0)),
-        session=SimpleNamespace(workdir="/root", stop_request_path="/tmp/stop-requested", artifacts=artifacts),
+        # No rollout stop ended the run (SandboxSession.expired).
+        session=SimpleNamespace(
+            workdir="/root",
+            session_dir="/tmp/session",
+            stop_request_path="/tmp/stop-requested",
+            artifacts=artifacts,
+            expired=False,
+        ),
         tool_access=DirectHTTPToolAccess(name="tools", required=True, base_url="http://resources:8000"),
         resources_cookies={},
         execute=execute,

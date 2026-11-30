@@ -154,6 +154,47 @@ def test_a_cancelled_run_reports_the_turns_it_completed(tmp_path, resources, mar
     assert (workdir / "report.txt").read_text() == "draft\n"
 
 
+@pytest.mark.parametrize("rollout_stop", [True, False], ids=["rollout stop", "deadline"])
+def test_a_rollout_stop_reports_the_running_turns_call_without_its_result(tmp_path, resources, rollout_stop):
+    # The environment server stops the run while the call that ended the task waits for its answer: that call is the
+    # running turn's, and a rollout stop reports it, with no result. The deadline reports the completed turns alone.
+    workdir = tmp_path / "root"
+    workdir.mkdir()
+    marker = tmp_path / "expire.request"
+    if rollout_stop:
+        marker.touch()
+    slow = json.dumps({"cmd": "touch started && sleep 600"})
+    model = _ModelServer(
+        [_call("code_exec", json.dumps({"cmd": "echo draft > report.txt"})), _call("code_exec", slow)]
+    )
+    payload = {**_payload(model.base_url, resources.base_url, workdir), "expire_request_path": str(marker)}
+
+    async def stopped_while_the_command_runs() -> dict:
+        task = asyncio.ensure_future(run(payload, tmp_path, Observer()))
+        for _ in range(600):
+            if (workdir / "started").exists():
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("the second command never started")
+        task.cancel()
+        return await task
+
+    try:
+        output = asyncio.run(stopped_while_the_command_runs())
+    finally:
+        model.close()
+
+    assert (output["stop_reason"], output["observations"]["status"]) == ("wall_time", "incomplete")
+    calls = [item for item in output["output_items"] if item["type"] == "function_call"]
+    results = [item for item in output["output_items"] if item["type"] == "function_call_output"]
+    assert [json.loads(call["arguments"])["cmd"] for call in calls] == (
+        ["echo draft > report.txt", "touch started && sleep 600"] if rollout_stop else ["echo draft > report.txt"]
+    )
+    assert len(results) == 1
+    assert len(output["observations"]["model_response_ids"]) == 2
+
+
 def test_a_stop_after_an_accepted_finish_reports_that_the_answer_was_lost(tmp_path, calls, resources):
     # The finishing response also runs a slow command; the stop lands after the finish tool accepted the answer.
     workdir = tmp_path / "root"

@@ -42,6 +42,13 @@ The one exception is opt-in: with `context_overflow_recovery` on, an HTTP 400 or
 code `context_length_exceeded` does not end the episode while Stirrup can still drop a completed turn. See
 [Context overflow recovery](#context-overflow-recovery).
 
+An environment server can stop a run in flight with `POST /rollouts/{rollout_id}/stop`, as `single_agent_turn` does
+with `end_on_task_state` once the episode's task has ended. The runner then ends as at its time limit: the response
+carries the turns completed so far and, once the running turn's model call has answered, that turn's tool calls
+without their results (at a task's end, the call that ended it), and `metadata.ng_rollout_stop` records the stop
+instead of `stop_reason: wall_time`. A stop that says the task has ended (`"completed": true`) answers
+`status: completed`; a stop that arrives before the runner starts answers with no turns.
+
 ## Configuration
 
 `configs/stirrup_agent.yaml` is the stand-alone config. Keys:

@@ -15,6 +15,8 @@
 
 The agent server installs Stirrup in the sandbox, stages ``sandbox_runner.py`` and runs it under Gym's process
 supervisor. Shell commands run in the sandbox; task tools are the resources server's routes, reached over HTTP.
+A rollout stop (``POST /rollouts/{rollout_id}/stop``) ends the runner as its deadline does, and a stop for a task
+that has ended answers as completed (``report_rollout_stop``).
 """
 
 import asyncio
@@ -42,6 +44,7 @@ from nemo_gym.agents import (
     resolve_agent_timeout,
     sandbox_server_url,
 )
+from nemo_gym.agents.utils.supervisor_client import EXPIRE_REQUEST_FILE
 from nemo_gym.config import ModelServerRef, get_global_config_dict
 from nemo_gym.core import (
     AGENT_INVALID_OUTPUT,
@@ -383,6 +386,9 @@ class StirrupAgentWrapper(SimpleResponsesAPIAgent):
             resources_cookies=state.resources_cookies,
         )
 
+    def _rollout_sandbox_session(self, state: AgentSessionState) -> SandboxSession | None:
+        return state.session if isinstance(state, StirrupSessionState) else None
+
     def classify_outcome(self, native_result: Mapping[str, Any]) -> AgentOutcome:
         """Use the SDK HTTP status retained by the sandbox runner; never infer it from error text."""
         status = native_result.get("model_error_status")
@@ -421,6 +427,8 @@ class StirrupAgentWrapper(SimpleResponsesAPIAgent):
             "tool_access": state.tool_access.model_dump(mode="json") if state.tool_access else None,
             "workdir": state.session.workdir,
             "stop_request_path": state.session.stop_request_path,
+            # The marker of a rollout stop (POST /rollouts/{rollout_id}/stop), which the supervisor ends the run at.
+            "expire_request_path": f"{state.session.session_dir}/{EXPIRE_REQUEST_FILE}",
             "max_turns": self.config.agent_max_turns,
             "min_compaction_summary_words": self.config.min_compaction_summary_words,
             "client": {
@@ -463,6 +471,11 @@ class StirrupAgentWrapper(SimpleResponsesAPIAgent):
             # The only request was rejected before any processing: a known zero. A request killed in flight may
             # have used tokens, so that case stays unknown.
             usage = _zero_usage()
+        stop_reason = output["stop_reason"]
+        if stop_reason == "wall_time" and state.session.expired:
+            # The runner cannot tell a rollout stop (POST /rollouts/{rollout_id}/stop) from its deadline: such a run
+            # says so in ng_rollout_stop instead (report_rollout_stop).
+            stop_reason = None
         response = NeMoGymResponse(
             id=f"stirrup-{state.request.episode_id.capture_key}",
             created_at=int(time.time()),
@@ -475,7 +488,7 @@ class StirrupAgentWrapper(SimpleResponsesAPIAgent):
             metadata={
                 "elapsed_seconds": str(output["elapsed_seconds"]),
                 AGENT_TIMEOUT_METADATA_KEY: str(timeout),
-                **({"stop_reason": output["stop_reason"]} if output["stop_reason"] else {}),
+                **({"stop_reason": stop_reason} if stop_reason else {}),
                 # A stop that lost an accepted finish's turn; graders must not score the episode as a no-answer.
                 **({"finish_accepted_unreported": "true"} if output.get("finish_accepted") else {}),
             },
@@ -483,6 +496,8 @@ class StirrupAgentWrapper(SimpleResponsesAPIAgent):
             error={"code": "server_error", "message": output["model_error"]} if output.get("model_error") else None,
             usage=usage,
         )
+        # A run a rollout stop ended for its task's end answers as completed.
+        response = self.report_rollout_stop(response, state.session)
         return self.report_outcome(response, output)
 
     async def responses(

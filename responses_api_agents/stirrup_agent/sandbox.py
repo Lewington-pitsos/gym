@@ -5,6 +5,7 @@
 import asyncio
 import importlib.metadata
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from shlex import quote
@@ -31,6 +32,35 @@ SANDBOX_PYTHON = RUNTIME.python
 _PACKAGE_DIR = f"{RUNTIME_DIR}/harness/responses_api_agents/stirrup_agent"
 # The runner and the modules it imports; the rest of this package needs Gym, which the sandbox lacks.
 HARNESS_FILES = ("nemo_agent.py", "nemo_client.py", "stirrup_utils.py", "sandbox_runner.py")
+
+LOG = logging.getLogger(__name__)
+
+
+def unreported_run(resources_cookies: dict[str, str]) -> dict[str, Any]:
+    """The runner's report for a run that left none: no turns, no model calls, the session's cookies unchanged.
+
+    For a run a rollout stop kept from starting, or ended before the runner wrote its report.
+    """
+    return {
+        "input_items": [],
+        "output_items": [],
+        "elapsed_seconds": 0.0,
+        "resources_cookies": dict(resources_cookies),
+        "stop_reason": None,
+        "model_error": None,
+        "model_error_status": None,
+        "invalid_output": None,
+        "finish_accepted": False,
+        # The runner's invocation ID and status name (sandbox_runner.INVOCATION_ID, InvocationStatus.INCOMPLETE).
+        "observations": {
+            "invocation_id": "root",
+            "status": "incomplete",
+            "model_response_ids": [],
+            "tool_calls": [],
+            "compactions": [],
+        },
+        "usages": [],
+    }
 
 
 @dataclass
@@ -69,9 +99,17 @@ class StirrupSessionState(AgentSessionState):
             )
 
         async def collect() -> dict[str, Any]:
+            if self.session.expired_before_launch:
+                # A rollout stop arrived before the launch, so the runner never ran.
+                return unreported_run(self.resources_cookies)
             try:
                 return json.loads(await read_text(self.session.sandbox, path=output_path))
             except Exception as error:
+                if self.session.expired:
+                    # The runner reports its turns when the stop's TERM reaches it; one killed before it wrote that
+                    # report leaves none to answer with.
+                    LOG.warning("Stirrup's runner wrote no report before a rollout stop ended it; reporting no turns")
+                    return unreported_run(self.resources_cookies)
                 logs = await self.session.read_output_log()
                 raise RuntimeError(f"Stirrup sandbox runner exited without output: {logs}") from error
 
