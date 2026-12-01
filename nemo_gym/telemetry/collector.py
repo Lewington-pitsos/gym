@@ -73,6 +73,7 @@ def collector_document(
     otlp_grpc_port: int = OTLP_GRPC_PORT,
     otlp_http_port: int = OTLP_HTTP_PORT,
     health_port: int = COLLECTOR_HEALTH_PORT,
+    health_path: str = "/",
     listen_host: str = "0.0.0.0",
 ) -> dict:
     """The collector's configuration, as the document its YAML is dumped from.
@@ -80,7 +81,8 @@ def collector_document(
     `scrape_configs` are Prometheus scrape jobs (none: no prometheus receiver), `resource_actions` the
     `resource` processor actions stamped on everything, and `file_dir` where `{metrics,traces,logs}.jsonl`
     are written. `engine_rollout_ids` copies the rollout id out of vLLM's request spans. The receivers and the
-    health check listen on `listen_host`: every interface by default, for processes on other nodes.
+    health check listen on `listen_host`: every interface by default, for processes on other nodes. The health
+    check answers on `health_path` only.
     """
     token = f"${{env:{token_env}}}"
     # Each producer's own `service.name` survives as the display identity before `resource` overwrites it.
@@ -146,7 +148,12 @@ def collector_document(
     local_filters = [NODE_METRICS_FILTER] if node_filter else []
     trace_transforms = ["transform/identity"] + (["transform/engine_rollout_id"] if engine_rollout_ids else [])
     doc = {
-        "extensions": {"health_check": {"endpoint": f"{listen_host}:{health_port}"}},
+        "extensions": {
+            "health_check": {
+                "endpoint": f"{listen_host}:{health_port}",
+                **({"path": health_path} if health_path != "/" else {}),
+            }
+        },
         "connectors": {"span_metrics": span_metrics},
         "receivers": {
             **({"prometheus": {"config": {"scrape_configs": scrape_configs}}} if scrape_configs else {}),

@@ -159,6 +159,18 @@ def test_otlp_destination_env_wins_over_yaml(clean_otel_env):
     assert os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] == "https://set-by-hand.example"
 
 
+def test_a_blank_otlp_env_var_does_not_hide_the_yaml_value(clean_otel_env):
+    clean_otel_env.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", " ")
+    clean_otel_env.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "")
+
+    configure_telemetry_env(
+        TelemetryConfig(enabled=True, otlp_endpoint="https://from-yaml.example", otlp_protocol="grpc")
+    )
+
+    assert os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] == "https://from-yaml.example"
+    assert os.environ["OTEL_EXPORTER_OTLP_PROTOCOL"] == "grpc"
+
+
 def test_unset_otlp_fields_write_nothing(clean_otel_env):
     """The default (None) must not clobber a collector/backend default with an empty string."""
     configure_telemetry_env(TelemetryConfig(enabled=True))

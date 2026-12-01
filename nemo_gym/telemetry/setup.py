@@ -281,8 +281,9 @@ def configure_telemetry_env(telemetry_config: Union[TelemetryConfig, None]) -> O
 
     for field, env_name in _OTLP_ENV_FIELD_MAP.items():
         value = getattr(telemetry_config, field, None)
-        if value is not None:
-            os.environ.setdefault(env_name, str(value))
+        # A variable holding only whitespace sets nothing, so it does not hide the configured value.
+        if value is not None and not os.environ.get(env_name, "").strip():
+            os.environ[env_name] = str(value)
 
     if telemetry_config.service_name:
         os.environ.setdefault(_SERVICE_NAME_ENV, str(telemetry_config.service_name))
