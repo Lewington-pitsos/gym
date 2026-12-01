@@ -12,62 +12,19 @@ import requests
 from omegaconf import DictConfig, OmegaConf, open_dict
 from packaging.version import InvalidVersion, Version
 
-from nemo_gym.config.harness_version import harness_version_target, hermes_repository
+from nemo_gym.config.harness_version import (
+    NPM_PACKAGES,
+    PYTHON_PACKAGES,
+    RELEASE_ENDPOINTS,
+    SOURCE_REPOSITORIES,
+    harness_version_field,
+    harness_version_target,
+    hermes_repository,
+)
+from nemo_gym.utils.release_metadata import GitHubMetadataUnavailable, get_release_metadata
 
 
 LOG = logging.getLogger(__name__)
-# OpenCode publishes two release lines. The release marked latest by its upstream
-# repository determines which adapter runs, just as an explicit version does.
-_RELEASES = {
-    "opencode_agent": (
-        "opencode_version",
-        "https://api.github.com/repos/anomalyco/opencode/releases/latest",
-        "tag_name",
-    ),
-    "goose_agent": ("goose_version", "https://api.github.com/repos/aaif-goose/goose/releases/latest", "tag_name"),
-    "prime_agent": (
-        "prime_agent_version",
-        "https://api.github.com/repos/PrimeIntellect-ai/prime-agent/releases/latest",
-        "tag_name",
-    ),
-    "pool_agent": ("pool_version", "https://downloads.poolside.ai/pool/pool-latest-version.txt", ""),
-}
-_NPM = {
-    "openclaw_agent": ("openclaw_version", "openclaw"),
-    "pi_agent": ("pi_version", "@earendil-works/pi-coding-agent"),
-    "claude_code_agent": ("claude_code_version", "@anthropic-ai/claude-code"),
-    "cline_agent": ("cline_version", "cline"),
-    "codex_agent": ("codex_version", "@openai/codex"),
-    "copilot_agent": ("copilot_version", "@github/copilot"),
-    "droid_agent": ("droid_version", "@factory/cli"),
-    "kimi_code_agent": ("kimi_version", "@moonshot-ai/kimi-code"),
-    "kilocode_agent": ("kilo_version", "@kilocode/cli"),
-    "qwen_code_agent": ("qwen_code_version", "@qwen-code/qwen-code"),
-}
-_SOURCE = {
-    "nooa_agent": (
-        "NVIDIA-NeMo/labs-OO-Agents",
-        {"nooa": "", "nooa-cli": "packages/nooa-cli", "nooa-bench": "packages/nooa-bench"},
-    ),
-    "simple_strands_agent": ("strands-labs/benchmark-harnesses", {"simple-strands-agent": "simple-strands-agent"}),
-    "tau2": ("bxyu-nvidia/tau2-bench", {"tau2": ""}),
-}
-_PYTHON = {
-    "crewai_agent": ("crewai_version", ("crewai",)),
-    "langchain_deepagents_agent": ("deepagents_version", ("deepagents",)),
-    "langgraph_agent": ("langgraph_version", ("langgraph",)),
-    "mini_swe_agent": ("mini_swe_version", ("mini-swe-agent",)),
-    "miniswe_sandboxed_agent": ("mini_swe_version", ("mini-swe-agent",)),
-    "mini_swe_agent_2": ("mini_swe_version", ("mini-swe-agent",)),
-    "nemo_fabric_agent": ("nemo_fabric_version", ("nemo-fabric",)),
-    "openhands_agent": ("openhands_version", ("openhands-sdk", "openhands-tools")),
-    "stirrup_agent": ("stirrup_version", ("stirrup",)),
-    "terminus_2_agent": ("harbor_version", ("harbor",)),
-    "terminus_2_sandboxed_agent": ("harbor_version", ("harbor",)),
-    "verifiers_agent": ("verifiers_version", ("verifiers",)),
-}
-_RELEASES["opencode_sandboxed_agent"] = _RELEASES["opencode_agent"]
-_NPM["pi_sandboxed_agent"] = _NPM["pi_agent"]
 _HOST_NPM_CLI = {
     "claude_code_agent": "claude",
     "cline_agent": "cline",
@@ -86,7 +43,7 @@ class _ReleaseNotFound(ValueError):
 
 def _lookup(url: str, key: str) -> str:
     try:
-        response = requests.get(url, timeout=20)
+        response = get_release_metadata(url)
         response.raise_for_status()
         if key:
             value = response.json()
@@ -94,6 +51,11 @@ def _lookup(url: str, key: str) -> str:
                 value = value[part]
         else:
             value = response.text.strip()
+    except GitHubMetadataUnavailable as error:
+        raise ValueError(
+            f"Could not resolve harness version from {url}: {error}. "
+            "Set an exact release (a full commit SHA for Hermes) to skip the lookup."
+        ) from error
     except (requests.RequestException, KeyError, ValueError, TypeError) as error:
         if isinstance(error, requests.HTTPError) and error.response is not None and error.response.status_code == 404:
             raise _ReleaseNotFound(f"No harness release found at {url}") from error
@@ -103,38 +65,28 @@ def _lookup(url: str, key: str) -> str:
     return value
 
 
-def _version_field(agent: str) -> str | None:
-    if agent in _NPM:
-        return _NPM[agent][0]
-    if agent in _RELEASES:
-        return _RELEASES[agent][0]
-    if agent in _PYTHON:
-        return _PYTHON[agent][0]
-    if agent in _SOURCE:
-        return f"{agent.removesuffix('_agent')}_version"
-    if agent in ("hermes_agent", "hermes_sandboxed_agent"):
-        return "hermes_version"
-    return None
-
-
 def resolve_harness_version(agent: str, config: DictConfig) -> str | None:
     """Resolve latest in the adapter's installer field before serializing worker configs."""
     agent, config = harness_version_target(agent, config)
-    field = _version_field(agent)
+    field = harness_version_field(agent)
     if agent == "qwen_code_agent" and field not in config:
         field = "qwen_version"  # Input spelling used by older Gym configs.
     if field is None or (requested := config.get(field)) is None:
         return None
-    if config.get("harness_repo") and agent not in _SOURCE and agent not in ("hermes_agent", "hermes_sandboxed_agent"):
+    if (
+        config.get("harness_repo")
+        and agent not in SOURCE_REPOSITORIES
+        and agent not in ("hermes_agent", "hermes_sandboxed_agent")
+    ):
         raise ValueError(f"{agent} installs published releases and does not support harness_repo")
     if not isinstance(requested, str):
         raise ValueError(f"{agent}: expected a quoted harness version or latest")
 
     requirement = None
-    if agent in ("hermes_agent", "hermes_sandboxed_agent") or agent in _SOURCE:
-        if agent in _SOURCE:
+    if agent in ("hermes_agent", "hermes_sandboxed_agent") or agent in SOURCE_REPOSITORIES:
+        if agent in SOURCE_REPOSITORIES:
             repo_field = "harness_repo"
-            repo = config.get(repo_field) or f"https://github.com/{_SOURCE[agent][0]}"
+            repo = config.get(repo_field) or f"https://github.com/{SOURCE_REPOSITORIES[agent][0]}"
             if not isinstance(repo, str) or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", repo):
                 raise ValueError("Expected an HTTPS GitHub repository URL")
             repo = repo.removesuffix(".git")
@@ -143,13 +95,15 @@ def resolve_harness_version(agent: str, config: DictConfig) -> str | None:
             repo = hermes_repository(config)
         api = repo.replace("https://github.com/", "https://api.github.com/repos/", 1)
         if requested == "latest":
-            ref = "HEAD" if agent in _SOURCE else _lookup(f"{api}/releases/latest", "tag_name")
+            ref = "HEAD" if agent in SOURCE_REPOSITORIES else _lookup(f"{api}/releases/latest", "tag_name")
         else:
             ref = requested
         if _SHA.fullmatch(ref):
             resolved = ref.lower()
         else:
-            if not (requested == "latest" and agent in _SOURCE) and not _VERSION.fullmatch(ref.removeprefix("v")):
+            if not (requested == "latest" and agent in SOURCE_REPOSITORIES) and not _VERSION.fullmatch(
+                ref.removeprefix("v")
+            ):
                 raise ValueError(f"{field} must be a release, full Git commit SHA, or latest")
             tag = ref if requested == "latest" else f"v{ref.removeprefix('v')}"
             try:
@@ -166,28 +120,28 @@ def resolve_harness_version(agent: str, config: DictConfig) -> str | None:
             requirement = f"git+{repo}.git@{resolved}"
         with open_dict(config):
             config[repo_field] = repo
-    elif agent in _PYTHON:
+    elif agent in PYTHON_PACKAGES:
         resolved = requested
         if requested == "latest":
-            package = _PYTHON[agent][1][0]
+            package = PYTHON_PACKAGES[agent][1][0]
             resolved = _lookup(f"https://pypi.org/pypi/{package}/json", "info.version")
         try:
             resolved = str(Version(resolved))
         except InvalidVersion as error:
             raise ValueError(f"{agent}: expected an exact Python package version or latest") from error
-    elif agent in _NPM and requested != "latest" and not _VERSION.fullmatch(requested):
+    elif agent in NPM_PACKAGES and requested != "latest" and not _VERSION.fullmatch(requested):
         return None  # The native installer owns validation of exact pins and other supported npm specs.
     else:
-        if agent in _NPM:
+        if agent in NPM_PACKAGES:
             registry = (
                 config.get("npm_registry", "https://registry.npmjs.org")
                 if agent == "copilot_agent"
                 else "https://registry.npmjs.org"
             )
-            package = _NPM[agent][1].replace("/", "%2f")
+            package = NPM_PACKAGES[agent][1].replace("/", "%2f")
             url, key = f"{registry.rstrip('/')}/{package}/latest", "version"
         else:
-            _, url, key = _RELEASES[agent]
+            _, url, key = RELEASE_ENDPOINTS[agent]
         resolved = _lookup(url, key).removeprefix("v") if requested == "latest" else requested
         if agent == "pool_agent":
             resolved = resolved.removeprefix("v")
@@ -202,18 +156,22 @@ def resolve_harness_version(agent: str, config: DictConfig) -> str | None:
 
 def python_harness_setup(agent: str, config: DictConfig, global_config: DictConfig) -> DictConfig:
     """Give a selected Python harness its own component venv and resolver overrides."""
-    field = _version_field(agent)
-    if (agent not in _PYTHON and agent not in _SOURCE) or field is None or not (version := config.get(field)):
+    field = harness_version_field(agent)
+    if (
+        (agent not in PYTHON_PACKAGES and agent not in SOURCE_REPOSITORIES)
+        or field is None
+        or not (version := config.get(field))
+    ):
         return global_config
-    if agent in _SOURCE:
+    if agent in SOURCE_REPOSITORIES:
         repo = config.harness_repo
         requirements = [
             f"{package} @ git+{repo}.git@{version}" + (f"#subdirectory={subdir}" if subdir else "")
-            for package, subdir in _SOURCE[agent][1].items()
+            for package, subdir in SOURCE_REPOSITORIES[agent][1].items()
         ]
         key = hashlib.sha256("\n".join(requirements).encode()).hexdigest()
     else:
-        requirements = [f"{package}=={version}" for package in _PYTHON[agent][1]]
+        requirements = [f"{package}=={version}" for package in PYTHON_PACKAGES[agent][1]]
         key = version
     root = Path(global_config.uv_venv_dir).absolute() / ".harness-versions" / key
     return OmegaConf.merge(
@@ -230,7 +188,7 @@ def harness_environment(agent: str, config: DictConfig, *, hermes_source: str | 
     """Set worker-local installer inputs for adapters whose runtime also has an environment interface."""
     if hermes_source:
         return {"HERMES_SPEC": hermes_source}
-    field = _version_field(agent)
+    field = harness_version_field(agent)
     version = config.get(field) if field else None
     if not version:
         return {}

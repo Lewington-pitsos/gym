@@ -14,6 +14,7 @@ from nemo_gym.config import harness_version as runtime_versions
 from nemo_gym.config.global_config import GlobalConfigDictParser, GlobalConfigDictParserConfig
 from nemo_gym.config.harness_version import activate_wrapped_version, agent_bundle_pin, wrapped_version_field
 from nemo_gym.server_runtime.supervisor import harness_version as versions
+from nemo_gym.utils import release_metadata
 
 
 @pytest.mark.parametrize(
@@ -84,6 +85,46 @@ def test_numeric_hermes_pin_only_retries_a_missing_prefixed_tag(monkeypatch, sta
     else:
         assert versions.resolve_harness_version("hermes_agent", config).endswith("@" + "a" * 40)
         assert [call.args[0].rsplit("/", 1)[1] for call in get.call_args_list] == ["v0.23.3", "0.23.3"]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "delay"),
+    [
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1045"}, 45),
+        (429, {"Retry-After": "17"}, 17),
+    ],
+)
+def test_github_quota_backoff_and_recovery(monkeypatch, requests_mock, status, headers, delay):
+    monkeypatch.setenv("GITHUB_TOKEN", "release-test")
+    clock = Mock()
+    clock.time.return_value = 1000
+    clock.monotonic.return_value = 50
+    monkeypatch.setattr(release_metadata, "time", clock)
+    monkeypatch.setattr(release_metadata, "_github_retry_at", 0)
+    monkeypatch.setattr(release_metadata, "_github_retry_token", None)
+    github_url = "https://api.github.com/repos/anomalyco/opencode/releases/latest"
+    github = requests_mock.get(
+        github_url,
+        [{"status_code": status, "headers": headers}, {"json": {"tag_name": "v2.3.2"}}],
+    )
+    config = OmegaConf.create({"opencode_version": "latest"})
+    for _ in range(2):
+        with pytest.raises(ValueError, match=rf"retry in {delay}s.*GITHUB_TOKEN.*exact release"):
+            versions.resolve_harness_version("opencode_agent", config)
+    assert github.call_count == 1
+    assert github.last_request.headers["Authorization"] == "Bearer release-test"
+    assert config.opencode_version == "latest"
+
+    npm = requests_mock.get("https://registry.npmjs.org/openclaw/latest", json={"version": "2026.11.1"})
+    npm_config = OmegaConf.create({"openclaw_version": "latest"})
+    versions.resolve_harness_version("openclaw_agent", npm_config)
+    assert npm_config.openclaw_version == "2026.11.1"
+    assert "Authorization" not in npm.last_request.headers
+
+    clock.monotonic.return_value += delay
+    versions.resolve_harness_version("opencode_agent", config)
+    assert config.opencode_version == "2.3.2"
+    assert github.call_count == 2
 
 
 @pytest.mark.parametrize("wrapper", ["anyswe_agent", "anyterminal_agent", "harness_agent", "harness_exa_search"])
@@ -329,3 +370,25 @@ def test_wrapped_hermes_source_reaches_the_supervisor_environment():
     assert versions.harness_environment("harness_agent", OmegaConf.create({}), hermes_source=source) == {
         "HERMES_SPEC": source
     }
+
+
+@pytest.mark.parametrize("agent", ["opencode", "hermes"])
+def test_cli_version_override_on_inherited_agent(agent, monkeypatch):
+    instance = f"swebench_pro_{agent}_agent"
+    key = f"{agent}_version"
+    path = f"{instance}.responses_api_agents.{agent}_agent.{key}"
+    preset_path = f"responses_api_agents/{agent}_agent/configs/{agent}_agent.yaml"
+    preset = OmegaConf.load(Path(__file__).resolve().parents[4] / preset_path)
+    assert key in preset[f"{agent}_agent"].responses_api_agents[f"{agent}_agent"]
+    monkeypatch.setattr("sys.argv", ["gym", f"++{path}=latest"])
+    config = GlobalConfigDictParser().parse(
+        GlobalConfigDictParserConfig(
+            initial_global_config_dict=OmegaConf.merge(
+                GlobalConfigDictParserConfig.NO_MODEL_GLOBAL_CONFIG_DICT,
+                {"config_paths": [f"benchmarks/swebench/pro/{agent}.yaml"]},
+            ),
+            skip_load_from_dotenv=True,
+            offline=True,
+        )
+    )
+    assert OmegaConf.select(config, path) == "latest"
